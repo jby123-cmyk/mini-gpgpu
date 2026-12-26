@@ -1,36 +1,54 @@
 REPO_ROOT := $(abspath $(dir $(lastword $(MAKEFILE_LIST))))
 
-SIM ?= verilator
-TOPLEVEL_LANG ?= verilog
+BUILD_ROOT := $(REPO_ROOT)/build
+SIM_BUILD := $(BUILD_ROOT)/sim-$(TB)
+REPORT := $(SIM_BUILD)/report.txt
+
+# Which SV testbench to build/run (module name == file stem under tb/).
+TB ?= test_add_fp32
+TB_DIR ?= fma_test
+TB_SRC := $(REPO_ROOT)/tb/$(TB_DIR)/$(TB).sv
 
 FILELIST := $(REPO_ROOT)/rtl/design.f
 
-# Expand filelist into real source paths for cocotb Make deps + Verilator inputs.
-# (Do not put "-f ..." in VERILOG_SOURCES — Make treats "-f" as a missing target.)
-VERILOG_SOURCES := $(shell grep -v '^\s*\#' $(FILELIST) | grep -v '^\s*$$' | grep -v '^+' | sed 's|^|$(REPO_ROOT)/|')
+RTL_SRCS := $(shell grep -v '^\s*\#' $(FILELIST) | grep -v '^\s*$$' | grep -v '^+' | sed 's|^|$(REPO_ROOT)/|')
 
-SIM_BUILD := $(REPO_ROOT)/build
-COCOTB_RESULTS_FILE := $(SIM_BUILD)/results.xml
+LZ4_PREFIX := $(shell brew --prefix lz4 2>/dev/null)
 
-COCOTB_TOPLEVEL = mul_bf16
-COCOTB_TEST_MODULES = tb.test_mul_bf16
-
-LZ4_PREFIX := $(shell brew --prefix lz4)
-
-COMPILE_ARGS += --trace --trace-fst --trace-structs \
+VERILATOR ?= verilator
+VERILATOR_FLAGS := \
+	--binary \
+	--timing \
+	--trace \
+	--trace-fst \
+	--trace-structs \
+	--top-module $(TB) \
+	+incdir+$(REPO_ROOT) \
+	-Mdir $(SIM_BUILD) \
+	-o Vsim \
+	+define+TESTMODE \
+	-Wno-PINMISSING \
+	-Wno-TIMESCALEMOD \
 	-CFLAGS "-std=c++17 -I$(LZ4_PREFIX)/include" \
-	-LDFLAGS "-L$(LZ4_PREFIX)/lib -llz4" \
-	+define+TESTMODE
+	-LDFLAGS "-L$(LZ4_PREFIX)/lib -llz4"
 
-WAVEFORM := $(SIM_BUILD)/dump.fst
-SIM_ARGS += --trace --trace-file $(WAVEFORM)
+.PHONY: all sim view clean clean-all
 
-include $(shell cocotb-config --makefiles)/Makefile.sim
+all: sim
 
-# dump.fst is a side effect of the sim run that writes COCOTB_RESULTS_FILE
-$(WAVEFORM): $(COCOTB_RESULTS_FILE)
-	@test -f $@ || (echo "ERROR: expected waveform $@ was not produced" >&2; exit 1)
+# Always rebuild and rerun the selected SystemVerilog testbench.
+sim:
+	@test -f $(TB_SRC) || (echo "ERROR: testbench source not found: $(TB_SRC)" >&2; exit 1)
+	@mkdir -p $(SIM_BUILD)
+	$(VERILATOR) $(VERILATOR_FLAGS) $(RTL_SRCS) $(TB_SRC)
+	cd $(SIM_BUILD) && ./Vsim +REPORT=$(REPORT)
+	@test -f $(SIM_BUILD)/dump.fst || (echo "ERROR: expected waveform $(SIM_BUILD)/dump.fst was not produced" >&2; exit 1)
 
-.PHONY: view
-view: $(WAVEFORM)
-	surfer $(WAVEFORM)
+view: sim
+	surfer $(SIM_BUILD)/dump.fst
+
+clean:
+	rm -rf $(SIM_BUILD)
+
+clean-all:
+	rm -rf $(BUILD_ROOT)

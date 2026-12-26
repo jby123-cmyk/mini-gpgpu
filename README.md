@@ -1,93 +1,102 @@
 # mini-gpgpu
 
-WIP - minimal implementation of a gpgpu with a systolic array tensor accelerator.
+WIP minimal GPGPU with a systolic array tensor accelerator.
 
-### Layout
+## Simulation setup
 
-```
-rtl/           # systemverilog sources design filelist
-tb/            # cocotb Python tests
-build/         # generated: Vtop, results.xml, dump.fst
-Makefile       # cocotb wrapper
-```
+The project uses **Verilator** to compile and run SystemVerilog testbenches.
+Test stimulus, reference calculations, and assertions live in the testbench
+files under `tb/`.
 
-### Requirements
-
-MacOS + Homebrew targeted workflow
-
-Install the tools:
+On macOS, install Verilator and LZ4 with Homebrew:
 
 ```bash
-brew install verilator surfer lz4
+brew install verilator lz4
 ```
 
-`lz4` is needed because we dump FST waves (`dump.fst`), which Verilator compresses with LZ4.
-
-Python setup:
+Surfer is optional and is used to open waveform files:
 
 ```bash
-python3 -m venv .venv
-source .venv/bin/activate
-pip install "cocotb~=2.0"
+brew install surfer
 ```
 
-Apple Silicon Homebrew is required `PATH` (`/opt/homebrew/bin`), not Rosetta (`/usr/local`).
+The Makefile asks Homebrew for the LZ4 include and library paths. On Apple
+Silicon, make sure `/opt/homebrew/bin` is on `PATH` so it finds the native
+Homebrew installation.
 
-### Simulation config
+## Directory layout
 
-1. **Filelist** — list RTL paths in `rtl/design.f`, one per line, relative to the repo root:
-  ```
-   rtl/counter.sv
-   rtl/bruh.sv
-  ```
-2. **Top module** — set `COCOTB_TOPLEVEL` in the Makefile to the **Verilog module name** (not the filename):
-  ```makefile
-   COCOTB_TOPLEVEL = counter
-  ```
-3. **Tests** — set `COCOTB_TEST_MODULES` to the Python import path of your cocotb test module(s):
-  ```makefile
-   COCOTB_TEST_MODULES = tb.test_counter
-  ```
+```text
+rtl/
+  design.f                 RTL file list, with paths relative to the repo root
+  counter.sv               Counter example RTL
+  sys_array/fma_unit.sv    BF16 multiplier, FP32 adder, and FMA RTL
+tb/
+  report.svh               Shared per-test reporting tasks
+  fma_test/
+    fp_ref.svh             Shared floating point reference helpers
+    test_add_fp32.sv       Adder testbench
+    test_mul_bf16.sv       Multiplier testbench
+    test_fma_unit.sv       FMA testbench
+    test_counter.sv        Counter testbench
+build/
+  sim-<TB>/                Verilator outputs, waveform, and test report
+Makefile                   Build, run, waveform, and cleanup targets
+```
 
+`rtl/design.f` lists the RTL modules compiled for every test. Add RTL sources
+there using paths relative to the repository root. The shared testbench include
+files are resolved from the repository root as well.
 
+## Running tests
 
-### Commands
+Run `make` or `make sim` from the repository root. By default, it builds and
+runs `test_add_fp32` from `tb/fma_test/test_add_fp32.sv`.
 
-Activate the venv first (`source .venv/bin/activate`), then from the repo root:
-
-
-| Command             | What it does                                                                                                           |
-| ------------------- | ---------------------------------------------------------------------------------------------------------------------- |
-| `make` / `make sim` | Always re-runs the sim. Verilates RTL, builds `build/Vtop`, runs cocotb, writes `build/results.xml` + `build/dump.fst` |
-| `make view`         | Opens `build/dump.fst` in Surfer. Builds/runs the sim first if results/waves are missing or stale                      |
-| `make clean`        | rm -rf build artifacts (cocotb's clean target)                                                                         |
-
-
-Example inline overrides:
+Select a testbench by setting `TB` to its module and filename stem. `TB_DIR`
+selects the directory below `tb/` and defaults to `fma_test`:
 
 ```bash
-make COCOTB_TOPLEVEL=counter COCOTB_TEST_MODULES=tb.test_counter
-make COCOTB_TESTCASE=test_counts view
+make TB=test_mul_bf16 sim
+make TB=test_fma_unit sim
+make TB=test_counter TB_DIR=fma_test sim
 ```
 
+The source file must be `tb/$(TB_DIR)/$(TB).sv`, and its top module must be
+named `$(TB)`. Every run compiles into its own `build/sim-$(TB)/` directory,
+runs the resulting `Vsim`, and writes a waveform and test report there.
 
+## Reports and waveforms
 
-### What's in `build/`
+Each testbench writes `build/sim-$(TB)/report.txt`. The report lists failed
+cases and ends with a passed/total summary; it omits individual passing cases.
+The simulator runs all scheduled cases before returning an error if any case
+failed, so the report contains the full result.
 
-- `Vtop` / `Vtop.mk` — Verilator-generated simulator
-- `results.xml` — cocotb pass/fail report
-- `dump.fst` — waveform for Surfer
-
-
-
-### Smoke test
-
-With the defaults (`counter` + `tb.test_counter`):
+Each bench writes `dump.fst` in its run directory. Open a waveform directly:
 
 ```bash
-source .venv/bin/activate
-make sim
-make view
+surfer build/sim-test_fma_unit/dump.fst
 ```
 
-You should see the cocotb test pass, then Surfer open with `clk` / `rst` / `count`.
+Or use the Make target, which rebuilds and reruns the selected test before
+opening its waveform:
+
+```bash
+make TB=test_fma_unit view
+```
+
+## Cleanup
+
+`make clean` removes the selected testbench’s run directory. By default this is
+`build/sim-test_add_fp32/`; select another test with `TB`:
+
+```bash
+make clean TB=test_fma_unit
+```
+
+Remove all generated build output with:
+
+```bash
+make clean-all
+```
