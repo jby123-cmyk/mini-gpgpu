@@ -1,11 +1,14 @@
 module pe_array #(
-    parameter int DIM = 4
+    parameter int DIM = 4,
+    localparam int ROW_IDX_W = (DIM > 1) ? $clog2(DIM) : 1
 ) (
     input  logic clk,
     input  logic rst,
+    // Weight load port: writes one array row of the weight tile per cycle.
     input  logic weight_load_i,
+    input  logic [ROW_IDX_W-1:0] weight_row_idx_i,
+    input  logic [15:0] weight_row_i [0:DIM-1],
     input  logic [15:0] a_left_i [0:DIM-1],
-    input  logic [15:0] weight_i [0:DIM-1][0:DIM-1],
     input  logic [31:0] acc_top_i [0:DIM-1],
     output logic [31:0] acc_bottom_o [0:DIM-1],
     output logic [DIM-1:0] overflow_bottom_o,
@@ -50,10 +53,13 @@ module pe_array #(
                 end
             end
 
-            if (weight_load_i) begin
-                for (int row = 0; row < DIM; row++) begin
+            // A loaded row takes effect for operands sampled on the next edge.
+            // The controller schedules each row around the activation rows
+            // still in the array; see docs/systolic_array/pe_array.md.
+            for (int row = 0; row < DIM; row++) begin
+                if (weight_load_i && (weight_row_idx_i == ROW_IDX_W'(row))) begin
                     for (int col = 0; col < DIM; col++) begin
-                        weight_q[row][col] <= weight_i[row][col];
+                        weight_q[row][col] <= weight_row_i[col];
                     end
                 end
             end

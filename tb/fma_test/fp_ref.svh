@@ -1,4 +1,5 @@
 function automatic real fp32_value(input logic [31:0] x);
+  /* verilator no_inline_task */
   real sig, scale;
   integer e;
   begin
@@ -17,6 +18,7 @@ function automatic real fp32_value(input logic [31:0] x);
 endfunction
 
 function automatic logic [31:0] real_fp32(input real value);
+  /* verilator no_inline_task */
   real v, scaled, pow2, rem;
   integer e, q;
   logic signbit;
