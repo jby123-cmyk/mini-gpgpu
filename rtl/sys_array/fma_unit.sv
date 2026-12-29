@@ -1,11 +1,13 @@
 // top level clocked wrapper
-module fma_unit (input logic clk, rst,
-                 input logic [15:0] a_i,
-                 input logic [15:0] b_i,
-                 input logic [31:0] acc_i,
-                 output logic [31:0] acc_o,
-                 output logic overflow,
-                 output logic inexact);
+module fma_unit (
+    input logic clk, rst,
+    input logic [15:0] a_i,
+    input logic [15:0] b_i,
+    input logic [31:0] acc_i,
+    output logic [31:0] acc_o,
+    output logic overflow,
+    output logic inexact
+);
     logic s_mid_q, s_mid_d;
     logic [8:0] exp_mid_q, exp_mid_d;
     logic [15:0] m_mid_q, m_mid_d;
@@ -39,17 +41,18 @@ module fma_unit (input logic clk, rst,
     end 
 endmodule
 
-module mul_bf16 (input logic [15:0] a_i, 
-                 input logic [15:0] b_i,
+module mul_bf16 (
+    input logic [15:0] a_i, 
+    input logic [15:0] b_i,
 
-                `ifdef TESTMODE
-                    output logic [15:0] bf16_o, // bf16 output 
-                    output logic overflow,
-                `endif
+    `ifdef TESTMODE
+        output logic [15:0] bf16_o, // bf16 output 
+        output logic overflow,
+    `endif
 
-                 output logic s_o, 
-                 output logic [8:0] exp_o,
-                 output logic [15:0] m_o
+    output logic s_o, 
+    output logic [8:0] exp_o,
+    output logic [15:0] m_o
 );
     // BF16 classes. This datapath flushes input subnormals to signed zero.
     logic s_a, s_b;
@@ -293,6 +296,8 @@ module add_fp32 (
             // carry / too far left → shift right
             norm_sh  = lead_idx - 5'(NORM_BIT + 3);
             m_norm   = m_mag >> norm_sh;
+            // Fold the bits shifted out into the sticky bit.
+            m_norm[0] = m_norm[0] | (|(m_mag & ~(30'h3fff_ffff << norm_sh)));
             exp_full = {1'b0, exp_large} + 10'(norm_sh);
         end else begin
             // cancellation / too far right → shift left

@@ -31,6 +31,7 @@ rtl/
   design.f                 RTL file list, with paths relative to the repo root
   counter.sv               Counter example RTL
   sys_array/fma_unit.sv    BF16 multiplier, FP32 adder, and FMA RTL
+  sys_array/pe_array.sv    Weight-stationary systolic array of FMA units
 tb/
   report.svh               Shared per-test reporting tasks
   fma_test/
@@ -39,6 +40,8 @@ tb/
     test_mul_bf16.sv       Multiplier testbench
     test_fma_unit.sv       FMA testbench
     test_counter.sv        Counter testbench
+  pe_array_test/
+    test_pe_array.sv       Systolic array testbench
 build/
   sim-<TB>/                Verilator outputs, waveform, and test report
 Makefile                   Build, run, waveform, and cleanup targets
@@ -60,6 +63,7 @@ selects the directory below `tb/` and defaults to `fma_test`:
 make TB=test_mul_bf16 sim
 make TB=test_fma_unit sim
 make TB=test_counter TB_DIR=fma_test sim
+make TB=test_pe_array TB_DIR=pe_array_test sim
 ```
 
 The source file must be `tb/$(TB_DIR)/$(TB).sv`, and its top module must be

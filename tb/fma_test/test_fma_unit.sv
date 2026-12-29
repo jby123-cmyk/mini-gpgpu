@@ -44,7 +44,17 @@ module test_fma_unit;
       d=ulp_distance(acc_o,expected);
       if(expected[30:23]==255 || expected[30:23]==0) begin
         if(acc_o!==expected) report_failure($sformatf("FMA special mismatch a=%h b=%h acc=%h got=%h expected=%h",a,b,acc,acc_o,expected));
-      end else if(d>2) report_failure($sformatf("FMA mismatch a=%h b=%h acc=%h got=%h expected=%h ulp=%0d",a,b,acc,acc_o,expected,d));
+      end else if(d>0) report_failure($sformatf("FMA mismatch a=%h b=%h acc=%h got=%h expected=%h ulp=%0d",a,b,acc,acc_o,expected,d));
+      report_case_done();
+    end
+  endtask
+  // Requires a bit-exact result and both status flags.
+  task automatic run_exact(input logic [15:0] a,b,input logic [31:0] acc,exp_acc,input logic exp_overflow,exp_inexact);
+    begin
+      @(negedge clk); a_i=a; b_i=b; acc_i=acc;
+      @(posedge clk); @(posedge clk); #1;
+      if(acc_o!==exp_acc || overflow!==exp_overflow || inexact!==exp_inexact)
+        report_failure($sformatf("FMA exact mismatch a=%h b=%h acc=%h got=%h ovf=%b inx=%b expected=%h ovf=%b inx=%b",a,b,acc,acc_o,overflow,inexact,exp_acc,exp_overflow,exp_inexact));
       report_case_done();
     end
   endtask
@@ -65,6 +75,21 @@ module test_fma_unit;
     run(16'hbf80,16'h3380,32'hbf800001); // odd lower magnitude -> bf800002
     run(16'h3f80,16'h3381,32'h3f800000); // just above halfway rounds up
     run(16'h3f80,16'h337f,32'h3f800000); // just below halfway rounds down
+    // The sum carries out, and the normalizing right shift moves a one into sticky.
+    run_exact(16'h3488,16'h3f80,32'h3fffffff,32'h40000001,1'b0,1'b1); // just above halfway rounds up
+    run_exact(16'h3410,16'h3f80,32'h3fffffff,32'h40000000,1'b0,1'b1); // small discarded remainder sets inexact
+    run_exact(16'hb488,16'h3f80,32'hbfffffff,32'hc0000001,1'b0,1'b1); // negative counterpart
+    run_exact(16'h3480,16'h3f80,32'h3fffffff,32'h40000000,1'b0,1'b1); // exact halfway stays even
+    run_exact(16'h3400,16'h3f80,32'h3fffffff,32'h40000000,1'b0,1'b0); // exact carry leaves inexact clear
+    // Range events in the adder.
+    run_exact(16'h7f00,16'h3f80,32'h7f7fffff,32'h7f800000,1'b1,1'b1); // finite sum overflows
+    run_exact(16'h7f00,16'h4000,32'h00000000,32'h7f800000,1'b1,1'b1); // product overflows with zero accumulator
+    run_exact(16'h8080,16'h3f80,32'h00800001,32'h00000000,1'b0,1'b1); // tiny sum flushes to zero
+    // Values flushed ahead of the addition leave both flags clear.
+    run_exact(16'h0001,16'h3f80,32'h3f800000,32'h3f800000,1'b0,1'b0); // subnormal operand
+    run_exact(16'h0d80,16'h0d80,32'h3f800000,32'h3f800000,1'b0,1'b0); // product below range
+    run_exact(16'h0000,16'h3f80,32'h00000001,32'h00000000,1'b0,1'b0); // subnormal accumulator, zero product
+    run_exact(16'h3f80,16'h3f80,32'h00000001,32'h3f800000,1'b0,1'b0); // subnormal accumulator, finite product
     for(i=0;i<3000;i=i+1) run(16'($urandom),16'($urandom),$urandom);
     report_finish();
   end

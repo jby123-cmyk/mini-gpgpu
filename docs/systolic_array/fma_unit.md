@@ -82,7 +82,12 @@ deasserted, the pipeline advances on every rising edge.
 - A finite result with exponent at or above 255 becomes signed infinity and
   sets both `overflow` and `inexact`.
 - For finite normal results, `inexact` indicates discarded nonzero rounding
-  bits. NaN and infinity result cases leave both status flags clear.
+  bits. NaN results and infinities propagated from the inputs leave both
+  status flags clear.
+- `inexact` covers rounding, overflow, and underflow in the FP32 adder. Values
+  flushed to zero before the addition leave it clear. These are BF16 subnormal
+  operands, products below the normal exponent range, and FP32 accumulator
+  subnormals.
 
 The output flags are registered with the result and update every cycle after
 reset is deasserted.

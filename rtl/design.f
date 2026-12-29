@@ -3,3 +3,4 @@
 
 rtl/counter.sv
 rtl/sys_array/fma_unit.sv
+rtl/sys_array/pe_array.sv
