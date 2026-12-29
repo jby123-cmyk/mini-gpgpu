@@ -227,3 +227,6 @@ __pycache__/
 
 # other 
 .vscode/
+
+# local issue tracker
+.scratch/

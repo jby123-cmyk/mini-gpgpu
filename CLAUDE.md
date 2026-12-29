@@ -31,3 +31,16 @@ When adding a testbench, place it under an appropriate `tb/<directory>/` folder 
 
 `build/` contains generated output and is removed by `make clean-all`. Do not commit Verilator artifacts, reports, or waveforms.
 
+## Agent skills
+
+### Issue tracker
+
+Issues and specs live as local markdown files under `.scratch/<feature-slug>/`. See `docs/agents/issue-tracker.md`.
+
+### Triage labels
+
+The five default triage roles, recorded as a `Status:` line in each issue file. See `docs/agents/triage-labels.md`.
+
+### Domain docs
+
+Single-context: one `GLOSSARY.md` and `docs/adr/` at the repo root. See `docs/agents/domain.md`.
