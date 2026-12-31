@@ -25,7 +25,7 @@ module test_pe_array;
 endmodule
 
 // Drives one array from a table of slots. Slot k enters array row 0, column 0
-// on clock edge k of a run. Row r and column c are staggered by 2*r and 2*c.
+// on clock edge k of a run. Row r and column c are staggered by r and c.
 module pe_array_harness #(
     parameter int DIM = 4
 ) (
@@ -37,9 +37,9 @@ module pe_array_harness #(
   localparam int SLOTS = 512;
   localparam int TILES = 8;
   // Minimum idle slots between streams. Array row r uses its weights for the
-  // last time 2*r + 2*(DIM-1) edges after the last slot of a stream, and first
-  // needs the next weights 2*r edges after the next stream starts.
-  localparam int LOAD_GAP = 2 * (DIM - 1);
+  // last time r + DIM-1 edges after the last slot of a stream, and first needs
+  // the next weights r edges after the next stream starts.
+  localparam int LOAD_GAP = DIM - 1;
 
   logic rst = 1, weight_load = 0, weight_swap = 0;
   logic [15:0] a_left [0:DIM-1];
@@ -150,14 +150,14 @@ module pe_array_harness #(
       if (n < SLOTS && load_en[n]) drive_load(load_tile_idx[n], load_row_idx[n]);
       else idle_load_port();
       for (int i = 0; i < DIM; i++) begin
-        automatic int k = n - 2 * i;
+        automatic int k = n - i;
         a_left[i] = (k >= 0 && k < count) ? act[k][i] : '0;
         acc_top[i] = (k >= 0 && k < count) ? top[k][i] : '0;
       end
       // Column c of slot k is registered at the bottom edge after clock edge
-      // k + 2*(DIM-1) + 2*c + 1, so it is visible ahead of the edge after that.
+      // k + DIM + c, so it is visible ahead of the edge after that.
       for (int c = 0; c < DIM; c++) begin
-        automatic int k = n - 2 * DIM - 2 * c;
+        automatic int k = n - DIM - c - 1;
         if (k >= 0 && k < count) begin
           if (acc_bottom[c] !== exp_acc[k][c] || overflow_bottom[c] !== exp_overflow[k][c] ||
               inexact_bottom[c] !== exp_inexact[k][c]) begin
@@ -283,10 +283,8 @@ module pe_array_harness #(
   endtask
 
   // Load each row on the last edge that uses the old weights in that row.
-  // Row shift_row moves by shift edges.
-  task automatic schedule_tile(input int last_slot, input int t, input int shift_row, input int shift);
-    for (int r = 0; r < DIM; r++)
-      schedule_load(last_slot + 2 * (DIM - 1) + 2 * r + (r == shift_row ? shift : 0), t, r);
+  task automatic schedule_tile(input int last_slot, input int t);
+    for (int r = 0; r < DIM; r++) schedule_load(last_slot + LOAD_GAP + r, t, r);
   endtask
 
   // Replace one row after a full tile load. The other rows keep their weights.
@@ -309,7 +307,7 @@ module pe_array_harness #(
       make_stream(first, lengths[t], t);
       first += lengths[t];
       if (t < TILES - 1) begin
-        schedule_tile(first - 1, t + 1, -1, 0);
+        schedule_tile(first - 1, t + 1);
         first += LOAD_GAP;
       end
     end
@@ -331,7 +329,7 @@ module pe_array_harness #(
       if (t < TILES - 1) begin
         first += gap;
         for (int r = 0; r < DIM; r++) begin
-          do edge_n = last + 2 * (DIM - 1) + 2 * r + int'($urandom_range(gap - LOAD_GAP));
+          do edge_n = last + LOAD_GAP + r + int'($urandom_range(gap - LOAD_GAP));
           while (load_en[edge_n]);
           schedule_load(edge_n, t + 1, r);
         end
@@ -342,7 +340,7 @@ module pe_array_harness #(
 
   // Overflow next to a tile change from 1.0 to 2.0 at the minimum gap. The
   // slots on each side of the change overflow only with the newer tile. Status
-  // from slot 1 moves between rows on the same clock edges as the row loads.
+  // from slot 2 moves between rows on the same clock edges as the row loads.
   task automatic prepare_tile_overflow(input int row);
     automatic int next = 4 + LOAD_GAP;
     prepare($sformatf("tile overflow row %0d", row), next + 4);
@@ -360,35 +358,41 @@ module pe_array_harness #(
       exp_overflow[next][c] = 1; exp_inexact[next][c] = 1;
       exp_acc[next+1][c] = 32'h7f000000;
     end
-    schedule_tile(3, 1, -1, 0);
+    schedule_tile(3, 1);
   endtask
 
-  // Move one row load, or the next stream, by one edge from the tightest
-  // schedule. Each move corrupts exactly one result.
-  // Variants 2*r and 2*r+1 load row r early and late. Variant 2*DIM starts the
-  // next stream early.
+  // Move one event one edge outside its legal window. Each move corrupts
+  // exactly one result.
+  // Variants 2*r and 2*r+1 load row r early and late. The gap is DIM edges wider
+  // than the minimum, and the other rows load at the far end of their windows,
+  // which leaves the edges around row r free. Variant 2*DIM starts the next
+  // stream one edge early with every row on its first legal edge.
   task automatic prepare_load_timing(input int variant);
     localparam int LEN = 8;
-    automatic int next = LEN + LOAD_GAP;
-    automatic int shift_row = variant / 2;
-    automatic int shift = (variant % 2 == 0) ? -1 : 1;
+    automatic int next = LEN + LOAD_GAP + DIM;
+    automatic int row = variant / 2;
+    automatic logic early = (variant % 2 == 0);
+    make_integer_tiles();
     if (variant == 2 * DIM) begin
-      prepare("early stream", next - 1 + LEN);
-      next--; shift_row = -1; shift = 0;
+      next = LEN + LOAD_GAP - 1;
+      prepare("early stream", next + LEN);
       bad_slot_expected = next; bad_col_expected = 0;
-    end else if (shift < 0) begin
-      // An early load reaches the last column before its final use.
-      prepare($sformatf("early load row %0d", shift_row), next + LEN);
-      bad_slot_expected = LEN - 1; bad_col_expected = DIM - 1;
+      schedule_tile(LEN - 1, 1);
     end else begin
-      // A late load misses the first use in column 0.
-      prepare($sformatf("late load row %0d", shift_row), next + LEN);
-      bad_slot_expected = next; bad_col_expected = 0;
+      automatic int first_edge = LEN - 1 + LOAD_GAP;
+      automatic int last_edge = next - 1;
+      prepare($sformatf("%s load row %0d", early ? "early" : "late", row), next + LEN);
+      // An early load reaches the last column before its final use. A late load
+      // misses the first use in column 0.
+      bad_slot_expected = early ? LEN - 1 : next;
+      bad_col_expected = early ? DIM - 1 : 0;
+      for (int r = 0; r < DIM; r++) begin
+        if (r == row) schedule_load(early ? first_edge - 1 + r : last_edge + 1 + r, 1, r);
+        else schedule_load(early ? last_edge + r : first_edge + r, 1, r);
+      end
     end
     run_strict = 0;
-    make_integer_tiles();
     for (int s = 0; s < 2; s++) make_stream(s * next, LEN, s);
-    schedule_tile(LEN - 1, 1, shift_row, shift);
   endtask
 
   // Slots that must return their top partial sums, since reset clears weights.

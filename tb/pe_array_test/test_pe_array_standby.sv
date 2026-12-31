@@ -42,7 +42,7 @@ endmodule
 
 // Drives both arrays from shared data tables and one schedule per array.
 // Slot k enters array row 0, column 0 on clock edge k of a run. Row r and
-// column c are staggered by 2*r and 2*c. Array 0 loads weights directly, and
+// column c are staggered by r and c. Array 0 loads weights directly, and
 // array 1 has a standby tile.
 module standby_harness #(
     parameter int DIM = 4
@@ -61,7 +61,7 @@ module standby_harness #(
   // First slot of the first stream. Tile 0 loads ahead of it.
   localparam int LEAD = 2 * DIM + 2;
   // Edges between the first and last column that use a weight row.
-  localparam int SPAN = 2 * (DIM - 1);
+  localparam int SPAN = DIM - 1;
 
   logic rst = 1;
   logic weight_load [0:1];
@@ -258,9 +258,9 @@ module standby_harness #(
           last_edge = swap - 1;
         end
         for (int r = 0; r < DIM; r++) begin
-          edge_n = first_edge + 2 * r;
+          edge_n = first_edge + r;
           if (slack > 0) begin
-            do edge_n = first_edge + 2 * r + int'($urandom_range(last_edge - first_edge));
+            do edge_n = first_edge + r + int'($urandom_range(last_edge - first_edge));
             while (load_en[v][edge_n]);
           end
           schedule_load(v, edge_n, t, r);
@@ -313,13 +313,13 @@ module standby_harness #(
         weight_swap[v] = (v == DIRECT) ? 1'($urandom) : (n < SLOTS && swap_en[v][n]);
         /* verilator unroll_disable */
         for (int i = 0; i < DIM; i++) begin
-          automatic int k = n - 2 * i;
+          automatic int k = n - i;
           automatic int row = (k >= 0 && k < run_count) ? slot_row[v][k] : -1;
           weight_row[v][i] = loading ? tile[load_tile[v][n]][load_row[v][n]][i] : random_bf16();
           a_left[v][i] = (row >= 0) ? act[row][i] : '0;
           acc_top[v][i] = (row >= 0) ? top[row][i] : '0;
-          // Column i of slot k is visible ahead of edge k + 2*DIM + 2*i.
-          k = n - 2 * DIM - 2 * i;
+          // Column i of slot k is visible ahead of edge k + DIM + i + 1.
+          k = n - DIM - i - 1;
           if (k >= 0 && k < run_count) check_result(v, n, k, i);
         end
       end
@@ -342,8 +342,8 @@ module standby_harness #(
   task automatic check_cycles(input int length, input logic print);
     automatic int predicted [0:1];
     automatic int total [0:1];
-    predicted[DIRECT] = length + 2 * (DIM - 1);
-    predicted[STANDBY] = (length > 2 * DIM - 1) ? length : 2 * DIM - 1;
+    predicted[DIRECT] = length + DIM - 1;
+    predicted[STANDBY] = (length > DIM) ? length : DIM;
     for (int v = 0; v < 2; v++) begin
       for (int t = 0; t < streams; t++)
         if (stream_correct[v][t] != length * DIM) test_pe_array_standby.report_failure($sformatf(
@@ -392,14 +392,14 @@ module standby_harness #(
     clear_run($sformatf("last stream one edge early M=%0d", length));
     repeat (3) add_stream(length);
     cut[DIRECT] = int'(DIM > 1);
-    cut[STANDBY] = int'(length < 2 * DIM - 1);
+    cut[STANDBY] = int'(length < DIM);
     for (int v = 0; v < 2; v++) if (cut[v] != 0) begin
       bad_first[v] = stream_first[2]; bad_col_hi[v] = 0;
       bad_last[v] = (v == DIRECT) ? bad_first[v] : run_rows - 1;
     end
   endtask
 
-  // Move one standby event by one edge from the tightest legal schedule.
+  // Move one standby event one edge outside its legal window.
   // Variants 2*r and 2*r+1 load row r of tile 2 early and late. Variants 2*DIM
   // and 2*DIM+1 swap tile 2 in early and late.
   task automatic prepare_standby_timing(input int variant);
@@ -409,12 +409,11 @@ module standby_harness #(
     automatic int swap1, swap2;
     clear_run($sformatf("%s %s", shift < 0 ? "early" : "late",
         move_swap ? "swap" : $sformatf("load row %0d", row)));
-    // The longer first stream leaves the edges next to the tile 2 loads free.
-    // The second stream is as short as the load window allows. A moved swap
-    // gets one more activation row, so the early swap stays clear of the loads.
+    // The second stream leaves windows DIM edges wider than the minimum. The
+    // rows of tile 2 that stay in place load at the far end from the moved row.
     add_stream(2 * DIM + 3);
-    add_stream(2 * DIM - 1 + int'(move_swap));
-    add_stream(2 * DIM - 1);
+    add_stream(2 * DIM);
+    add_stream(2 * DIM);
 
     swap1 = LEAD - 1 + stream_len[0];
     swap2 = swap1 + stream_len[1];
@@ -426,8 +425,10 @@ module standby_harness #(
     swap_en[STANDBY][swap2 + (move_swap ? shift : 0)] = 1;
     for (int r = 0; r < DIM; r++) begin
       schedule_load(STANDBY, r, 0, r);
-      schedule_load(STANDBY, LEAD - 1 + SPAN + 2 * r, 1, r);
-      schedule_load(STANDBY, swap1 + SPAN + 2 * r + (r == row ? shift : 0), 2, r);
+      schedule_load(STANDBY, LEAD - 1 + SPAN + r, 1, r);
+      if (r == row) schedule_load(STANDBY, (shift < 0) ? swap1 + SPAN - 1 + r : swap2 + r, 2, r);
+      else if (shift < 0 && !move_swap) schedule_load(STANDBY, swap2 - 1 + r, 2, r);
+      else schedule_load(STANDBY, swap1 + SPAN + r, 2, r);
     end
 
     if (move_swap) begin

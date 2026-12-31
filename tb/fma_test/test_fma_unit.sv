@@ -15,9 +15,17 @@ module test_fma_unit;
       bfval=x[15]?-z:z;
     end
   endfunction
+  // Present a and b for one clock edge, then acc for the next edge. Each port
+  // carries random data on the edge that belongs to the other operands.
+  task automatic drive(input logic [15:0] a,b,input logic [31:0] acc);
+    begin
+      @(negedge clk); a_i=a; b_i=b; acc_i=$urandom;
+      @(negedge clk); a_i=16'($urandom); b_i=16'($urandom); acc_i=acc;
+    end
+  endtask
   task automatic run(input logic [15:0] a,b,input logic [31:0] acc);
     begin
-      @(negedge clk); a_i=a; b_i=b; acc_i=acc;
+      drive(a,b,acc);
       if ((a[14:7]==255 && a[6:0]!=0)||(b[14:7]==255 && b[6:0]!=0)||
           ((a[14:7]==255 && a[6:0]==0 && b[14:7]==0)||(b[14:7]==255 && b[6:0]==0 && a[14:7]==0))) expected=32'h7fc00000;
       else if((a[14:7]==255)||(b[14:7]==255)) begin
@@ -40,7 +48,7 @@ module test_fma_unit;
           if(expected[30:23]==0) expected={total<0.0,31'b0};
         end
       end
-      @(posedge clk); @(posedge clk); #1;
+      @(posedge clk); #1;
       d=ulp_distance(acc_o,expected);
       if(expected[30:23]==255 || expected[30:23]==0) begin
         if(acc_o!==expected) report_failure($sformatf("FMA special mismatch a=%h b=%h acc=%h got=%h expected=%h",a,b,acc,acc_o,expected));
@@ -51,8 +59,8 @@ module test_fma_unit;
   // Requires a bit-exact result and both status flags.
   task automatic run_exact(input logic [15:0] a,b,input logic [31:0] acc,exp_acc,input logic exp_overflow,exp_inexact);
     begin
-      @(negedge clk); a_i=a; b_i=b; acc_i=acc;
-      @(posedge clk); @(posedge clk); #1;
+      drive(a,b,acc);
+      @(posedge clk); #1;
       if(acc_o!==exp_acc || overflow!==exp_overflow || inexact!==exp_inexact)
         report_failure($sformatf("FMA exact mismatch a=%h b=%h acc=%h got=%h ovf=%b inx=%b expected=%h ovf=%b inx=%b",a,b,acc,acc_o,overflow,inexact,exp_acc,exp_overflow,exp_inexact));
       report_case_done();

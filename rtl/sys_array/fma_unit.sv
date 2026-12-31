@@ -1,4 +1,5 @@
-// top level clocked wrapper
+// top level clocked wrapper. acc_i is sampled one cycle after the a_i and b_i
+// of the same operation.
 module fma_unit (
     input logic clk, rst,
     input logic [15:0] a_i,
@@ -14,10 +15,10 @@ module fma_unit (
 
     mul_bf16 u_mul (.a_i(a_i), .b_i(b_i), .s_o(s_mid_d), .exp_o(exp_mid_d), .m_o(m_mid_d));
 
-    logic [31:0] acc_q, acc_d;
+    logic [31:0] acc_d;
     logic overflow_d, inexact_d;
 
-    add_fp32 u_add (.acc_i(acc_q), .s_i(s_mid_q), .exp_i(exp_mid_q), .m_i(m_mid_q),
+    add_fp32 u_add (.acc_i(acc_i), .s_i(s_mid_q), .exp_i(exp_mid_q), .m_i(m_mid_q),
                     .acc_o(acc_d), .overflow(overflow_d), .inexact(inexact_d));
 
     always_ff @(posedge clk) begin
@@ -25,12 +26,10 @@ module fma_unit (
             s_mid_q <= 1'b0;
             exp_mid_q <= 9'b0;
             m_mid_q <= 16'b0;
-            acc_q <= 32'b0;
             acc_o <= 32'b0;
             overflow <= 1'b0;
             inexact <= 1'b0;
         end else begin 
-            acc_q <= acc_i;
             s_mid_q <= s_mid_d;
             exp_mid_q <= exp_mid_d;
             m_mid_q <= m_mid_d;

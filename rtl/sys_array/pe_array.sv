@@ -21,22 +21,25 @@ module pe_array #(
     output logic [DIM-1:0] overflow_bottom_o,
     output logic [DIM-1:0] inexact_bottom_o
 );
-    // Two activation registers separate adjacent columns, matching the
-    // two-cycle partial-sum hop through an FMA row.
-    logic [15:0] a_pipe_q [0:DIM-1][0:DIM-1][0:1];
+    // One activation register separates adjacent columns.
+    logic [15:0] a_pipe_q [0:DIM-1][0:DIM-1];
     logic [15:0] weight_q [0:DIM-1][0:DIM-1];
     logic [15:0] a_cell [0:DIM-1][0:DIM-1];
 
     // The partial-sum grid has DIM+1 row boundaries. Row zero is the input
-    // edge, and row DIM is the output edge. Each FMA contributes its pipeline
-    // latency to the downward partial-sum wavefront. The controller skews
-    // activation row r by 2*r cycles and top partial-sum column c by 2*c cycles.
+    // edge, and row DIM is the output edge. An FMA adds the partial sum from
+    // above one cycle after it samples its activation, so each row starts one
+    // cycle after the row above. The controller skews activation row r by r
+    // cycles and top partial-sum column c by c cycles.
     logic [31:0] acc_grid [0:DIM][0:DIM-1];
+    // Delays the top partial sums to meet the products of row 0, so column 0
+    // of acc_top_i and row 0 of a_left_i are sampled on the same edge.
+    logic [31:0] acc_top_q [0:DIM-1];
     logic [DIM-1:0] overflow_grid [0:DIM-1];
     logic [DIM-1:0] inexact_grid [0:DIM-1];
 
     // Column status covers every FMA from the top edge down to a given row.
-    // Two registers per row boundary match the FMA latency, so each flag
+    // One register per row boundary matches the partial-sum hop, so each flag
     // reaches the bottom edge in the same cycle as its partial sum.
     logic [DIM-1:0] overflow_col [0:DIM-1];
     logic [DIM-1:0] inexact_col [0:DIM-1];
@@ -45,19 +48,18 @@ module pe_array #(
         if (rst) begin
             for (int row = 0; row < DIM; row++) begin
                 for (int col = 0; col < DIM; col++) begin
-                    a_pipe_q[row][col][0] <= '0;
-                    a_pipe_q[row][col][1] <= '0;
+                    a_pipe_q[row][col] <= '0;
                 end
             end
+            for (int col = 0; col < DIM; col++) acc_top_q[col] <= '0;
         end else begin
             for (int row = 0; row < DIM; row++) begin
-                a_pipe_q[row][0][0] <= a_left_i[row];
-                a_pipe_q[row][0][1] <= a_pipe_q[row][0][0];
+                a_pipe_q[row][0] <= a_left_i[row];
                 for (int col = 1; col < DIM; col++) begin
-                    a_pipe_q[row][col][0] <= a_pipe_q[row][col-1][1];
-                    a_pipe_q[row][col][1] <= a_pipe_q[row][col][0];
+                    a_pipe_q[row][col] <= a_pipe_q[row][col-1];
                 end
             end
+            for (int col = 0; col < DIM; col++) acc_top_q[col] <= acc_top_i[col];
         end
     end
 
@@ -66,21 +68,21 @@ module pe_array #(
     generate
         if (StandbyTile) begin : gen_standby_tile
             logic [15:0] standby_q [0:DIM-1][0:DIM-1];
-            // Cell (row, col) sees an activation row 2*(row+col) cycles after
+            // Cell (row, col) sees an activation row (row+col) cycles after
             // cell (0, 0), so all cells on one diagonal share a swap signal.
             logic [2*DIM-2:0] swap_diag;
 
             assign swap_diag[0] = weight_swap_i;
 
             for (genvar diag = 1; diag < 2 * DIM - 1; diag++) begin : gen_swap_hop
-                logic [1:0] swap_pipe_q;
+                logic swap_q;
 
                 always_ff @(posedge clk) begin
-                    if (rst) swap_pipe_q <= '0;
-                    else swap_pipe_q <= {swap_pipe_q[0], swap_diag[diag-1]};
+                    if (rst) swap_q <= 1'b0;
+                    else swap_q <= swap_diag[diag-1];
                 end
 
-                assign swap_diag[diag] = swap_pipe_q[1];
+                assign swap_diag[diag] = swap_q;
             end
 
             // A cell that swaps on the same edge as a load to its row takes the
@@ -125,7 +127,7 @@ module pe_array #(
                 if (col == 0) begin : gen_left_edge
                     assign a_cell[row][col] = a_left_i[row];
                 end else begin : gen_activation_hop
-                    assign a_cell[row][col] = a_pipe_q[row][col-1][1];
+                    assign a_cell[row][col] = a_pipe_q[row][col-1];
                 end
 
                 fma_unit u_fma (
@@ -145,30 +147,26 @@ module pe_array #(
         assign inexact_col[0] = inexact_grid[0];
 
         for (genvar row = 1; row < DIM; row++) begin : gen_status_hop
-            logic [DIM-1:0] overflow_pipe_q [0:1];
-            logic [DIM-1:0] inexact_pipe_q [0:1];
+            logic [DIM-1:0] overflow_pipe_q;
+            logic [DIM-1:0] inexact_pipe_q;
 
             // Delay the status from the row above by one partial-sum hop.
             always_ff @(posedge clk) begin
                 if (rst) begin
-                    overflow_pipe_q[0] <= '0;
-                    overflow_pipe_q[1] <= '0;
-                    inexact_pipe_q[0] <= '0;
-                    inexact_pipe_q[1] <= '0;
+                    overflow_pipe_q <= '0;
+                    inexact_pipe_q <= '0;
                 end else begin
-                    overflow_pipe_q[0] <= overflow_col[row-1];
-                    overflow_pipe_q[1] <= overflow_pipe_q[0];
-                    inexact_pipe_q[0] <= inexact_col[row-1];
-                    inexact_pipe_q[1] <= inexact_pipe_q[0];
+                    overflow_pipe_q <= overflow_col[row-1];
+                    inexact_pipe_q <= inexact_col[row-1];
                 end
             end
 
-            assign overflow_col[row] = overflow_pipe_q[1] | overflow_grid[row];
-            assign inexact_col[row] = inexact_pipe_q[1] | inexact_grid[row];
+            assign overflow_col[row] = overflow_pipe_q | overflow_grid[row];
+            assign inexact_col[row] = inexact_pipe_q | inexact_grid[row];
         end
 
         for (genvar col = 0; col < DIM; col++) begin : gen_array_edges
-            assign acc_grid[0][col] = acc_top_i[col];
+            assign acc_grid[0][col] = acc_top_q[col];
             assign acc_bottom_o[col] = acc_grid[DIM][col];
             assign overflow_bottom_o[col] = overflow_col[DIM-1][col];
             assign inexact_bottom_o[col] = inexact_col[DIM-1][col];

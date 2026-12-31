@@ -4,11 +4,18 @@
 
 `fma_unit` multiplies two BF16 operands and adds the product to an FP32
 accumulator. The BF16 multiplier and FP32 accumulator adder are combinational
-datapath blocks. Registers between them form a two-stage pipeline.
+datapath blocks. Registers after each block form a two-stage pipeline.
 
-After reset, the surrounding array controller presents an operand tuple each
-cycle. The unit samples it on every rising edge, and the result and status
-outputs update from the preceding sampled tuple.
+Each operand arrives at the stage that uses it. For an operation that samples
+`a_i` and `b_i` on clock edge `k`:
+
+| Signal                          | Clock edge |
+| ------------------------------- | ---------- |
+| `a_i` and `b_i` are sampled     | `k`        |
+| `acc_i` is sampled              | `k + 1`    |
+| Result and flags are registered | `k + 1`    |
+
+The unit accepts a new operation on every rising edge.
 
 ## Datapath
 
@@ -45,13 +52,16 @@ result is assembled from the sign, adjusted exponent, and 23-bit fraction.
 
 ## Pipeline and control
 
-At each rising edge, the unit captures `acc_i` and the combinational BF16
-product tuple into the intermediate registers.
+At each rising edge, the unit captures the combinational BF16 product tuple
+into the intermediate registers.
 
-On the next rising edge, the unit captures the combinational accumulator
-result and its `overflow` and `inexact` flags into the output registers. The
-result is therefore available one clock after its operands were sampled.
-Consecutive input tuples produce consecutive output tuples.
+`acc_i` feeds the adder directly, together with the registered product tuple.
+On the next rising edge, the unit captures the adder result and its `overflow`
+and `inexact` flags into the output registers. Consecutive operations produce
+consecutive results.
+
+In a chain of units, `acc_o` of one unit drives `acc_i` of the next. The next
+unit samples its `a_i` and `b_i` one cycle after the previous unit.
 
 Synchronous reset clears the pipeline state, result, and flags. After reset is
 deasserted, the pipeline advances on every rising edge.
