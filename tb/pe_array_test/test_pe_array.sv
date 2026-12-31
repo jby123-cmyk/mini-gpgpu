@@ -32,6 +32,7 @@ module pe_array_harness #(
     input logic clk
 );
   `include "tb/fma_test/fp_ref.svh"
+  `include "tb/pe_array_test/array_ref.svh"
 
   localparam int SLOTS = 512;
   localparam int TILES = 8;
@@ -40,7 +41,7 @@ module pe_array_harness #(
   // needs the next weights 2*r edges after the next stream starts.
   localparam int LOAD_GAP = 2 * (DIM - 1);
 
-  logic rst = 1, weight_load = 0;
+  logic rst = 1, weight_load = 0, weight_swap = 0;
   logic [15:0] a_left [0:DIM-1];
   logic [$clog2(DIM)-1:0] weight_row_idx;
   logic [15:0] weight_row [0:DIM-1];
@@ -51,6 +52,7 @@ module pe_array_harness #(
   pe_array #(.DIM(DIM)) dut (
       .clk(clk), .rst(rst), .weight_load_i(weight_load),
       .weight_row_idx_i(weight_row_idx), .weight_row_i(weight_row),
+      .weight_swap_i(weight_swap),
       .a_left_i(a_left), .acc_top_i(acc_top), .acc_bottom_o(acc_bottom),
       .overflow_bottom_o(overflow_bottom), .inexact_bottom_o(inexact_bottom));
 
@@ -70,27 +72,12 @@ module pe_array_harness #(
   int load_row_idx [0:SLOTS-1];
   /* verilator tracing_on */
 
+  // The array under test loads weights directly and ignores the swap input, so
+  // the swap input toggles at random through every test.
+  always @(negedge clk) weight_swap = 1'($urandom);
+
   // Mismatch record from the latest run.
   int mismatches, bad_slot, bad_col;
-
-  function automatic int random_int(input int limit);
-    return int'($urandom_range(2 * limit)) - limit;
-  endfunction
-
-  function automatic logic [15:0] int_bf16(input int value);
-    logic [31:0] bits = real_fp32(real'(value));
-    return bits[31:16];
-  endfunction
-
-  // Random BF16 with an unbiased exponent in [-4, 4], or occasionally zero.
-  function automatic logic [15:0] random_bf16();
-    if ($urandom_range(15) == 0) return 16'h0000;
-    return {1'($urandom), 8'(123 + $urandom_range(8)), 7'($urandom)};
-  endfunction
-
-  function automatic real bf16_value(input logic [15:0] x);
-    return fp32_value({x, 16'b0});
-  endfunction
 
   task automatic clear_slots();
     for (int k = 0; k < SLOTS; k++) for (int i = 0; i < DIM; i++) begin

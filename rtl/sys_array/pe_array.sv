@@ -1,13 +1,20 @@
 module pe_array #(
     parameter int DIM = 4,
+    // 1: hold a standby tile that loads while the current weight tile is in use.
+    // 0: weight loads write the current weight tile directly.
+    parameter bit StandbyTile = 1'b0,
     localparam int ROW_IDX_W = (DIM > 1) ? $clog2(DIM) : 1
 ) (
     input  logic clk,
     input  logic rst,
-    // Weight load port: writes one array row of the weight tile per cycle.
+    // Weight load port: writes one array row per cycle, into the standby tile
+    // when StandbyTile is set and into the current weight tile otherwise.
     input  logic weight_load_i,
     input  logic [ROW_IDX_W-1:0] weight_row_idx_i,
     input  logic [15:0] weight_row_i [0:DIM-1],
+    // Makes the standby tile current. Pulses one cycle before the first
+    // activation row of the new stream. Ignored when StandbyTile is clear.
+    input  logic weight_swap_i,
     input  logic [15:0] a_left_i [0:DIM-1],
     input  logic [31:0] acc_top_i [0:DIM-1],
     output logic [31:0] acc_bottom_o [0:DIM-1],
@@ -40,7 +47,6 @@ module pe_array #(
                 for (int col = 0; col < DIM; col++) begin
                     a_pipe_q[row][col][0] <= '0;
                     a_pipe_q[row][col][1] <= '0;
-                    weight_q[row][col] <= '0;
                 end
             end
         end else begin
@@ -52,21 +58,68 @@ module pe_array #(
                     a_pipe_q[row][col][1] <= a_pipe_q[row][col][0];
                 end
             end
+        end
+    end
+
+    // Weight timing is scheduled by the controller around the activation rows
+    // still in the array; see docs/systolic_array/pe_array.md.
+    generate
+        if (StandbyTile) begin : gen_standby_tile
+            logic [15:0] standby_q [0:DIM-1][0:DIM-1];
+            // Cell (row, col) sees an activation row 2*(row+col) cycles after
+            // cell (0, 0), so all cells on one diagonal share a swap signal.
+            logic [2*DIM-2:0] swap_diag;
+
+            assign swap_diag[0] = weight_swap_i;
+
+            for (genvar diag = 1; diag < 2 * DIM - 1; diag++) begin : gen_swap_hop
+                logic [1:0] swap_pipe_q;
+
+                always_ff @(posedge clk) begin
+                    if (rst) swap_pipe_q <= '0;
+                    else swap_pipe_q <= {swap_pipe_q[0], swap_diag[diag-1]};
+                end
+
+                assign swap_diag[diag] = swap_pipe_q[1];
+            end
+
+            // A cell that swaps on the same edge as a load to its row takes the
+            // standby weight held before that load.
+            always_ff @(posedge clk) begin
+                for (int row = 0; row < DIM; row++) begin
+                    for (int col = 0; col < DIM; col++) begin
+                        if (rst) begin
+                            standby_q[row][col] <= '0;
+                            weight_q[row][col] <= '0;
+                        end else begin
+                            if (weight_load_i && (weight_row_idx_i == ROW_IDX_W'(row))) begin
+                                standby_q[row][col] <= weight_row_i[col];
+                            end
+                            if (swap_diag[row+col]) begin
+                                weight_q[row][col] <= standby_q[row][col];
+                            end
+                        end
+                    end
+                end
+            end
+        end else begin : gen_direct_load
+            logic unused_weight_swap;
+            assign unused_weight_swap = weight_swap_i;
 
             // A loaded row takes effect for operands sampled on the next edge.
-            // The controller schedules each row around the activation rows
-            // still in the array; see docs/systolic_array/pe_array.md.
-            for (int row = 0; row < DIM; row++) begin
-                if (weight_load_i && (weight_row_idx_i == ROW_IDX_W'(row))) begin
+            always_ff @(posedge clk) begin
+                for (int row = 0; row < DIM; row++) begin
                     for (int col = 0; col < DIM; col++) begin
-                        weight_q[row][col] <= weight_row_i[col];
+                        if (rst) begin
+                            weight_q[row][col] <= '0;
+                        end else if (weight_load_i && (weight_row_idx_i == ROW_IDX_W'(row))) begin
+                            weight_q[row][col] <= weight_row_i[col];
+                        end
                     end
                 end
             end
         end
-    end
 
-    generate
         for (genvar row = 0; row < DIM; row++) begin : gen_row
             for (genvar col = 0; col < DIM; col++) begin : gen_col
                 if (col == 0) begin : gen_left_edge

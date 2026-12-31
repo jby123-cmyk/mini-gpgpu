@@ -41,7 +41,9 @@ tb/
     test_fma_unit.sv       FMA testbench
     test_counter.sv        Counter testbench
   pe_array_test/
+    array_ref.svh          Shared operand helpers for the array testbenches
     test_pe_array.sv       Systolic array testbench
+    test_pe_array_standby.sv  Direct loading and standby tile comparison
 build/
   sim-<TB>/                Verilator outputs, waveform, and test report
 Makefile                   Build, run, waveform, and cleanup targets
@@ -64,6 +66,7 @@ make TB=test_mul_bf16 sim
 make TB=test_fma_unit sim
 make TB=test_counter TB_DIR=fma_test sim
 make TB=test_pe_array TB_DIR=pe_array_test sim
+make TB=test_pe_array_standby TB_DIR=pe_array_test sim
 ```
 
 The source file must be `tb/$(TB_DIR)/$(TB).sv`, and its top module must be

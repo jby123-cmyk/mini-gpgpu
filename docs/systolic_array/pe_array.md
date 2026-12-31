@@ -13,6 +13,13 @@ acc_bottom[c] = acc_top[c] + sum over r of a_left[r] * weight[r][c]
 The additions run in order from array row 0 to array row `DIM-1`, and each
 addition rounds to FP32.
 
+| Parameter     | Default | Meaning                                                    |
+| ------------- | ------- | ---------------------------------------------------------- |
+| `DIM`         | 4       | Array rows and columns                                     |
+| `StandbyTile` | 0       | 1 adds a second weight tile that loads during a stream     |
+
+Both settings of `StandbyTile` have the same ports.
+
 ## Data timing
 
 Each hop, right or down, takes two clock cycles. The controller staggers the
@@ -30,13 +37,19 @@ The array accepts one activation row per cycle.
 ## Weight loading
 
 `weight_load_i` writes `weight_row_i` into array row `weight_row_idx_i` on the
-rising edge. The new weights apply to operands sampled from the next edge
-onward. An index of `DIM` or above selects no row.
+rising edge. An index of `DIM` or above selects no row. The rows of a tile may
+load in any order inside their windows, one row per cycle.
 
 The controller owns load timing (see
-[ADR 0001](../adr/0001-controller-owns-weight-load-timing.md)). For a stream
-whose last activation row enters on edge `k_last`, and a next stream that
-starts on edge `k_next`, array row `r` loads within this window:
+[ADR 0001](../adr/0001-controller-owns-weight-load-timing.md)). In the windows
+below, the last activation row of a stream enters on edge `k_last`, and the next
+stream starts on edge `k_next`.
+
+### Direct loading (`StandbyTile = 0`)
+
+A load writes the current weight tile. The new weights apply to operands sampled
+from the next edge onward. `weight_swap_i` is ignored. Array row `r` loads within
+this window:
 
 ```text
 k_last + 2*(DIM-1) + 2*r  <=  load edge  <=  k_next - 1 + 2*r
@@ -44,15 +57,61 @@ k_last + 2*(DIM-1) + 2*r  <=  load edge  <=  k_next - 1 + 2*r
 
 The smallest gap that keeps the window open is `2*(DIM-1)` idle cycles, which
 is 6 at `DIM=4` and 14 at `DIM=8`. At that gap each row has exactly one legal
-load edge, and consecutive rows load two cycles apart. A stream of `M`
-activation rows then occupies `M + 2*(DIM-1)` cycles.
+load edge, and consecutive rows load two cycles apart.
 
-The first stream after reset has only the upper bound, `k_next - 1 + 2*r`. The
-rows of a tile may load in any order inside their windows, one row per cycle.
+The first stream after reset has only the upper bound, `k_next - 1 + 2*r`.
 
 An early load applies the new weights to the end of the previous stream. A late
 or missing load applies the old weights to the start of the next stream, or to
 all of it.
+
+### Standby tile (`StandbyTile = 1`)
+
+A load writes the standby tile while the current weight tile stays in use. A
+one-cycle pulse on `weight_swap_i` copies the standby tile into the current
+weight tile. The pulse moves through the array with the activations and reaches
+cell `(r, c)` after `2*r + 2*c` cycles.
+
+The controller asserts `weight_swap_i` one cycle before the new stream starts.
+The swap edge `s` can fall anywhere in this window:
+
+```text
+k_last  <=  s  <=  k_next - 1
+```
+
+At `s = k_last` the next stream follows with zero idle cycles.
+
+A standby row is free once its last column has copied it. For consecutive swaps
+at edges `s_prev` and `s`, array row `r` loads within this window:
+
+```text
+s_prev + 2*(DIM-1) + 2*r  <=  load edge  <=  s - 1 + 2*r
+```
+
+Consecutive swaps with a load between them are at least `2*DIM - 1` cycles apart,
+which is 7 at `DIM=4` and 15 at `DIM=8`. The first tile after reset has only the
+upper bound, `s - 1 + 2*r`.
+
+The standby tile keeps its contents after a swap. A swap with a missing load
+applies the previous standby tile again. A late load leaves the old weights in
+the first columns of that row for the whole stream, and an early load puts the
+new weights in the last columns of that row for the whole previous stream.
+
+### Cycles per weight tile
+
+A stream of `M` activation rows occupies this many cycles at full speed:
+
+| `StandbyTile` | Cycles per tile     | `DIM=4`, `M` = 4 / 16 / 64 / 256 | `DIM=8`, `M` = 4 / 16 / 64 / 256 |
+| ------------- | ------------------- | -------------------------------- | -------------------------------- |
+| 0             | `M + 2*(DIM-1)`     | 10 / 22 / 70 / 262               | 18 / 30 / 78 / 270               |
+| 1             | `max(M, 2*DIM - 1)` | 7 / 16 / 64 / 256                | 15 / 16 / 64 / 256               |
+
+`test_pe_array_standby` checks that every result is correct at these counts. It
+also starts a stream one cycle earlier wherever the input port has an idle cycle
+and checks that results become wrong.
+
+The standby tile adds `16*DIM*DIM` weight bits and `4*(DIM-1)` swap pipeline bits, which is 268
+register bits at `DIM=4` and 1052 at `DIM=8`.
 
 ## Status flags
 
@@ -62,5 +121,5 @@ controller combines them across weight tiles.
 
 ## Reset
 
-Synchronous reset clears activations, weights, partial sums, and flags. Reset
-takes priority over a weight load on the same edge.
+Synchronous reset clears activations, both weight tiles, pending swaps, partial
+sums, and flags. Reset takes priority over a weight load or swap on the same edge.

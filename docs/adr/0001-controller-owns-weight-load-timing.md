@@ -10,3 +10,4 @@
 
 - An early load mixes two weight tiles in the same result, and `pe_array` raises no error.
 - Controller integration tests must cover a missing load before the first stream and a missing load between streams. The second case silently reuses the previous weight tile.
+- With a standby tile, the controller also owns swap timing. Controller integration tests must cover missing, early, and late swaps.
